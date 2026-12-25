@@ -19,12 +19,36 @@ class BookingValidationTests(unittest.TestCase):
         self.assertEqual(values[5], "0901234567")
 
     def test_booking_switch(self):
-        with patch.dict("os.environ", {"OWL_BOOKING_OPEN": "0"}):
-            self.assertFalse(app.booking_is_open())
-            self.assertIn('data-booking-open="false"', app.public_ui())
-        with patch.dict("os.environ", {"OWL_BOOKING_OPEN": "1"}):
-            self.assertTrue(app.booking_is_open())
-            self.assertIn('data-booking-open="true"', app.public_ui())
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "booking-settings.json"
+            with patch.object(app, "BOOKING_SETTINGS", target):
+                with patch.dict("os.environ", {"OWL_BOOKING_OPEN": "0"}):
+                    self.assertFalse(app.booking_is_open())
+                    self.assertIn('data-booking-open="false"', app.public_ui())
+                with patch.dict("os.environ", {"OWL_BOOKING_OPEN": "1"}):
+                    self.assertTrue(app.booking_is_open())
+                    self.assertIn('data-booking-open="true"', app.public_ui())
+
+    def test_saved_booking_status_overrides_environment_and_is_private(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "private" / "booking-settings.json"
+            with patch.object(app, "BOOKING_SETTINGS", target):
+                with patch.dict("os.environ", {"OWL_BOOKING_OPEN": "1"}):
+                    saved = app.save_booking_status(False)
+                    self.assertFalse(saved["open"])
+                    self.assertFalse(app.booking_is_open())
+                    self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+                    self.assertEqual(target.parent.stat().st_mode & 0o777, 0o700)
+                    app.save_booking_status(True)
+                    self.assertTrue(app.booking_is_open())
+
+    def test_invalid_saved_booking_status_uses_safe_environment_fallback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "booking-settings.json"
+            target.write_text('{"open": "yes"}', encoding="utf-8")
+            with patch.object(app, "BOOKING_SETTINGS", target):
+                with patch.dict("os.environ", {"OWL_BOOKING_OPEN": "0"}):
+                    self.assertFalse(app.booking_is_open())
 
     def test_wine_event_booking_uses_fixed_schedule_and_tag(self):
         class EventDate(datetime):

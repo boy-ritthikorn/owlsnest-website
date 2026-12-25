@@ -29,6 +29,7 @@ LINE_CONFIG = Path(os.environ.get("OWL_LINE_CONFIG", "/root/.secrets/owlsnest-li
 RESET_CONFIG = Path(os.environ.get("OWL_RESET_CONFIG", "/root/.secrets/owlsnest-admin-reset.json"))
 RESET_UI = HERE / "reset-password.html"
 DB_PATH = Path(os.environ.get("OWL_BOOKING_DB", "/root/owlsnest-data/bookings.sqlite3"))
+BOOKING_SETTINGS = Path(os.environ.get("OWL_BOOKING_SETTINGS", "/root/owlsnest-data/booking-settings.json"))
 HOST = os.environ.get("OWL_BOOKING_HOST", "127.0.0.1")
 PORT = int(os.environ.get("OWL_BOOKING_PORT", "5607"))
 BASE_PATH = "/booking"
@@ -45,8 +46,36 @@ EVENT_BOOKINGS = {
 RATE_LIMIT = {}
 MIN_FILL_SECONDS = 3
 
-def booking_is_open():
+def default_booking_is_open():
     return os.environ.get("OWL_BOOKING_OPEN", "1").strip().lower() not in {"0", "false", "no", "off"}
+
+def booking_status():
+    fallback = {"open": default_booking_is_open(), "updated_at": ""}
+    try:
+        saved = json.loads(BOOKING_SETTINGS.read_text(encoding="utf-8"))
+    except (FileNotFoundError, OSError, json.JSONDecodeError):
+        return fallback
+    if not isinstance(saved, dict) or not isinstance(saved.get("open"), bool):
+        return fallback
+    return {"open": saved["open"], "updated_at": str(saved.get("updated_at", ""))}
+
+def booking_is_open():
+    return booking_status()["open"]
+
+def save_booking_status(is_open):
+    if not isinstance(is_open, bool):
+        raise ValueError("สถานะเปิดรับจองไม่ถูกต้อง")
+    BOOKING_SETTINGS.parent.mkdir(parents=True, exist_ok=True)
+    BOOKING_SETTINGS.parent.chmod(0o700)
+    state = {
+        "open": is_open,
+        "updated_at": datetime.now(TZ).isoformat(timespec="seconds"),
+    }
+    temp = BOOKING_SETTINGS.with_suffix(".tmp")
+    temp.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
+    temp.chmod(0o600)
+    temp.replace(BOOKING_SETTINGS)
+    return state
 
 def public_ui():
     state = "true" if booking_is_open() else "false"
@@ -378,6 +407,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(HTTPStatus.OK, RESET_UI.read_text(encoding="utf-8"), "text/html; charset=utf-8")
         if path == "/api/me":
             return self.send(HTTPStatus.OK, {"authed": self.authed()})
+        if path == "/api/admin/booking-status":
+            if not self.authed():
+                return self.send(HTTPStatus.UNAUTHORIZED, {"error": "ยังไม่ได้เข้าสู่ระบบ"})
+            return self.send(HTTPStatus.OK, booking_status())
         if path == "/api/admin/line-settings":
             if not self.authed():
                 return self.send(HTTPStatus.UNAUTHORIZED, {"error": "ยังไม่ได้เข้าสู่ระบบ"})
@@ -443,7 +476,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/reservations":
             if not booking_is_open():
                 return self.send(HTTPStatus.SERVICE_UNAVAILABLE, {
-                    "error": "ขณะนี้โต๊ะเต็ม ทางร้านปิดรับจองออนไลน์ชั่วคราว"
+                    "error": "ขณะนี้ทางร้านปิดรับจองออนไลน์ชั่วคราว"
                 })
             if limited(self.client_ip()):
                 return self.send(HTTPStatus.TOO_MANY_REQUESTS, {"error": "ส่งคำขอหลายครั้งเกินไป กรุณารอสักครู่"})
@@ -510,6 +543,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/logout":
             cookie = f"owl_booking_admin=; Path={BASE_PATH}/; HttpOnly; SameSite=Lax; Secure; Max-Age=0"
             return self.send(HTTPStatus.OK, {"ok": True}, cookie=cookie)
+        if path == "/api/admin/booking-status":
+            if not self.authed():
+                return self.send(HTTPStatus.UNAUTHORIZED, {"error": "ยังไม่ได้เข้าสู่ระบบ"})
+            if not isinstance(body.get("open"), bool):
+                return self.send(HTTPStatus.BAD_REQUEST, {"error": "สถานะเปิดรับจองไม่ถูกต้อง"})
+            return self.send(HTTPStatus.OK, save_booking_status(body["open"]))
         if path == "/api/admin/line-settings":
             if not self.authed():
                 return self.send(HTTPStatus.UNAUTHORIZED, {"error": "ยังไม่ได้เข้าสู่ระบบ"})
